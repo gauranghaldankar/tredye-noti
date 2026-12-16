@@ -67,7 +67,7 @@ Then open **http://localhost:4600** in your browser.
 | `npm start` | Start the live service & dashboard (`node --env-file-if-exists=.env src/index.js`) |
 | `npm run dev` | Same as `npm start` for local development |
 | `npm run dry-run` | Print a single CLI summary of top setups & alerts and exit (`--dry-run`) |
-| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache — 96 tests) |
+| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache, OCE data source — 106 tests) |
 | `npm run backtest:ob` | Backtest order-block retests on Upstox 3-minute history (`--days 90`, `--offline`); a rerun fetches only the days after the cache ends; see [docs/ORDER_BLOCK_BACKTEST.md](docs/ORDER_BLOCK_BACKTEST.md) |
 | `npm run backtest:trend` | Rebuild the week-by-week rule charts on `/edge` (`data/ob-rule-trend.json`); the server also does this after each close |
 | `npm run preview` | Re-capture the README preview from the running dashboard (`docs/demo.gif`, `preview-dark.jpg`, `preview-light.jpg`, `preview-edge.jpg`). Needs the service up, `ffmpeg`, and a Chromium (`CHROME_PATH`, Playwright's cached Chromium, or Google Chrome); about 2 minutes. `--url`, `--out`, `--keep` (keep the raw PNG slides) |
@@ -105,6 +105,19 @@ Instead of Upstox, you can connect via Zerodha's **Kite Model Context Protocol (
 2. Keep the default Streamable HTTP URL (`https://mcp.kite.trade/mcp`) or configure `sse` / local `stdio` (`ZERODHA_MCP_COMMAND` + `ZERODHA_MCP_ARGS`).
 3. Click **Login via Kite MCP** to authorize in your Zerodha browser session (or paste a Bearer token), then click **Verify & Activate MCP** (or set `MARKET_DATA_PROVIDER=zerodha_mcp` in `.env`).
 4. For historical backtests with Zerodha MCP, pass `--provider zerodha-mcp` to `npm run backtest:ob`.
+
+### 1c. Alternative: OCE + Zerodha Kite (`MARKET_DATA_PROVIDER=oce`)
+Uses a locally running **OCE** trading engine API (default `http://127.0.0.1:8020`) for live data, with Zerodha Kite REST (read-only) filling what OCE does not keep. **Tredye becomes optional**: without a Tredye login, or when Tredye fails, the stock universe is OCE's F&O list and POC / CVD / buy % come from the live 1-minute tape.
+
+| Input | Source |
+|---|---|
+| Stock universe (F&O, indices excluded) | OCE `/api/fno-universe`; sectors from OCE's NSE sector cache (`OCE_SECTORS_DIR`) |
+| LTP, volume, best bid/ask (polled every `OCE_POLL_MS`, default 3 s) | OCE `/api/live/ticks` |
+| Intraday candles (1m; 3m/5m built locally) | OCE `/api/candles/{token}` |
+| VWAP, market depth, book totals, live futures OI | Kite `/quote`, one round per `KITE_QUOTE_MIN_INTERVAL_MS` (default 60 s) |
+| Futures daily OI history, futures contract list | Kite historical candles and instruments CSV |
+
+Kite credentials are **read** from files another process refreshes daily (`KITE_API_KEY_PATH`, `KITE_ACCESS_TOKEN_PATH`) and re-read when they change. This app never logs in to Kite, because a new login would invalidate the token OCE is using. Without Kite credentials it still runs on OCE alone, with no VWAP from quotes (VWAP falls back to the tape), no depth / book imbalance, and no futures OI. The Kite quote budget is shared with OCE, so a Kite 429 pauses Kite calls for 5 minutes. OCE must be running (it starts at 09:05 IST); while it is down the poll reports an error instead of falling back to demo data. Not covered yet: the `/edge` rule-trend refresh and `npm run backtest:ob` still need Upstox.
 
 ### 2. Tredye Session (`.env`)
 Copy `.env.example` to `.env` and set `TREDYE_EMAIL` + `TREDYE_PASSWORD` (or `TREDYE_COOKIE` from Chrome DevTools `Network` → `/api/orderflow` → `Cookie`).
@@ -268,6 +281,7 @@ One small chart per rule the live ranking applies (`OB_RULES`: zone width, the 2
 │   ├── config/                     # .env & config.json loaders
 │   ├── engine/                     # Flow scoring, Order Block detection, ranking & signals
 │   ├── market/                     # NSE market hours & holiday schedule (IST)
+│   ├── oce/                        # OCE API + Kite REST market-data provider
 │   ├── server/                     # Express server, SSE stream & static HTML shells
 │   ├── service/                    # Polling loop & live/demo orchestration
 │   ├── store/                      # SQLite persistence (node:sqlite)
