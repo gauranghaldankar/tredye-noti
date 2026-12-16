@@ -19,9 +19,12 @@ const { ZerodhaMcpClient } = require('../zerodha/mcp-client');
  *                                 sectors from OCE's NSE sector-constituent cache files.
  *   - Live price / volume / L1 .. OCE GET /api/live/ticks (Redis, fed by OCE's own Kite WebSocket).
  *                                 Polled locally, so it costs no Kite rate limit.
- *   - Intraday 1-minute candles . OCE GET /api/candles/{token}?interval=1m. 3- and 5-minute bars
- *                                 are built here from 1-minute ones: OCE returns nothing for
- *                                 today's 5m until its pre-computed rows land, and has no 3m.
+ *   - Intraday candles .......... OCE GET /api/candles/{token}?interval=30s, built into 1-minute
+ *                                 bars here, then 3/5-minute. Not OCE's own 1m: it computes volume
+ *                                 as MAX-MIN of the cumulative volume inside each minute, which
+ *                                 drops the volume traded between minutes (about half; median 51%
+ *                                 per-bar error vs Kite minute candles). Rebuilding from 30s
+ *                                 cumulative readings matched Kite to a 0.6% median error.
  *   - VWAP, depth, book totals .. Kite GET /quote — OCE ticks carry only best bid/ask.
  *   - Futures OI (live) ......... Kite GET /quote — OCE does not keep futures ticks in Redis.
  *   - Futures OI (daily history)  Kite GET /instruments/historical/{token}/day?oi=1.
@@ -518,6 +521,40 @@ class OceClient {
       .sort((a, b) => a.ts - b.ts);
   }
 
+  /**
+   * 1-minute bars from OCE 30s rows, whose `volume` is the cumulative day volume. A minute's
+   * volume = its last cumulative reading minus the previous minute's last reading (the first
+   * minute keeps its cumulative, i.e. it includes the opening auction). A minute with no rows is
+   * absent and its volume lands in the next minute seen; a cumulative that goes backwards counts 0.
+   */
+  _minuteBarsFrom30s(rows) {
+    const out = [];
+    let cur = null;
+    let prevCum = 0;
+    const close = () => {
+      if (!cur) return;
+      cur.v = Math.max(0, cur.cum - prevCum);
+      prevCum = Math.max(prevCum, cur.cum);
+      delete cur.cum;
+      out.push(cur);
+    };
+    for (const b of this._normalizeOceCandles(rows)) {
+      const minute = Math.floor(b.ts / 60000) * 60000;
+      if (!cur || cur.ts !== minute) {
+        close();
+        cur = { ts: minute, o: b.o, h: b.h, l: b.l, c: b.c, v: 0, oi: b.oi, cum: b.v };
+      } else {
+        cur.h = Math.max(cur.h, b.h);
+        cur.l = Math.min(cur.l, b.l);
+        cur.c = b.c;
+        cur.oi = b.oi;
+        cur.cum = Math.max(cur.cum, b.v);
+      }
+    }
+    close();
+    return out;
+  }
+
   async _ensureEquityToken(sym) {
     let token = this._equityToken(sym);
     if (!token) {
@@ -532,10 +569,11 @@ class OceClient {
     const sym = String(symbol || '').toUpperCase().trim();
     const token = await this._ensureEquityToken(sym);
     if (!token) return null;
-    const q = `interval=1m&limit=1000&start=${day}T${SESSION_OPEN_UTC}Z&end=${day}T${SESSION_CLOSE_UTC}Z`;
+    // a full session is at most 750 rows of 30s
+    const q = `interval=30s&limit=1000&start=${day}T${SESSION_OPEN_UTC}Z&end=${day}T${SESSION_CLOSE_UTC}Z`;
     const body = await this._oceGet(`/api/candles/${token}?${q}`);
     const minutes = String(unit).startsWith('hour') ? Number(interval) * 60 : Number(interval) || 1;
-    return aggregateBars(this._normalizeOceCandles(body?.data), minutes);
+    return aggregateBars(this._minuteBarsFrom30s(body?.data), minutes);
   }
 
   async fetchIntradayCandles(symbol, unit = 'minutes', interval = 3) {

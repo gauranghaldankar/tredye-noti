@@ -200,26 +200,50 @@ test('Kite 403 waits for the token file to change, then retries', async () => {
   assert.equal(c._kiteCredentials().accessToken, 'new');
 });
 
-test('fetchSessionCandles: OCE 1-minute bars for the session, aggregated to 3 minutes', async () => {
+// OCE 30s rows: `volume` is the CUMULATIVE day volume at the bar. (OCE's own 1m endpoint takes
+// MAX-MIN inside each minute, which drops the volume between minutes: ~half, measured against Kite.)
+const THIRTY_SEC_ROWS = [
+  // newest first, like OCE
+  { ts: '2026-12-16T03:46:30', open: 12, high: 14, low: 11, close: 13, volume: 1600, oi: 0 },
+  { ts: '2026-12-16T03:46:00', open: 11, high: 12, low: 10, close: 12, volume: 1300, oi: 0 },
+  { ts: '2026-12-16T03:45:30', open: 10.5, high: 11, low: 10, close: 11, volume: 1100, oi: 0 },
+  { ts: '2026-12-16T03:45:00', open: 10, high: 10.8, low: 9, close: 10.5, volume: 1000, oi: 0 },
+  // 03:47 missing (no rows): its volume lands in 03:48, the next minute seen
+  { ts: '2026-12-16T03:48:00', open: 13, high: 15, low: 12, close: 14, volume: 1900, oi: 0 },
+];
+
+test('fetchSessionCandles: 1-minute volume from consecutive 30s cumulative readings', async () => {
   const dir = tmpDir();
   const fetch = makeFetch([
     ['/api/live/ticks', () => jsonRes({ ticks: { 'NSE:INFY': tick('INFY', 408065) } })],
-    ['/api/candles/408065', () => jsonRes({ data: [
-      // newest first, like OCE
-      { ts: '2026-12-16T03:47:00', open: 12, high: 14, low: 11, close: 13, volume: 30, oi: 0 },
-      { ts: '2026-12-16T03:46:00', open: 11, high: 12, low: 10, close: 12, volume: 20, oi: 0 },
-      { ts: '2026-12-16T03:45:00', open: 10, high: 11, low: 9, close: 11, volume: 10, oi: 0 },
-      { ts: '2026-12-16T03:48:00', open: 13, high: 15, low: 12, close: 14, volume: 5, oi: 0 },
-    ] })],
+    ['/api/candles/408065', () => jsonRes({ data: THIRTY_SEC_ROWS })],
+  ]);
+  const c = new OceClient({ baseUrl: OCE, fetch, instrumentsFile: path.join(dir, 'i.json') });
+  const bars = await c.fetchSessionCandles('INFY', '2026-12-16', 'minutes', 1);
+  const candleCall = fetch.calls.find(x => x.url.includes('/api/candles/'));
+  assert.match(candleCall.url, /interval=30s/);
+  assert.match(candleCall.url, /start=2026-12-16T03:45:00Z&end=2026-12-16T10:00:00Z/);
+  const t = m => Date.UTC(2026, 11, 16, 3, m);
+  assert.deepEqual(bars, [
+    // first minute: the cumulative volume so far (includes the opening auction)
+    { ts: t(45), o: 10, h: 11, l: 9, c: 11, v: 1100, oi: 0 },
+    // 1600 - 1100, not MAX-MIN within the minute (1600 - 1300 = 300)
+    { ts: t(46), o: 11, h: 14, l: 10, c: 13, v: 500, oi: 0 },
+    { ts: t(48), o: 13, h: 15, l: 12, c: 14, v: 300, oi: 0 },
+  ]);
+});
+
+test('fetchSessionCandles: 3-minute bars aggregate the corrected 1-minute volume', async () => {
+  const dir = tmpDir();
+  const fetch = makeFetch([
+    ['/api/live/ticks', () => jsonRes({ ticks: { 'NSE:INFY': tick('INFY', 408065) } })],
+    ['/api/candles/408065', () => jsonRes({ data: THIRTY_SEC_ROWS })],
   ]);
   const c = new OceClient({ baseUrl: OCE, fetch, instrumentsFile: path.join(dir, 'i.json') });
   const bars = await c.fetchSessionCandles('INFY', '2026-12-16', 'minutes', 3);
-  const candleCall = fetch.calls.find(x => x.url.includes('/api/candles/'));
-  assert.match(candleCall.url, /interval=1m/);
-  assert.match(candleCall.url, /start=2026-12-16T03:45:00Z&end=2026-12-16T10:00:00Z/);
   assert.equal(bars.length, 2);
-  assert.deepEqual(bars[0], { ts: Date.UTC(2026, 11, 16, 3, 45), o: 10, h: 14, l: 9, c: 13, v: 60, oi: 0 });
-  assert.equal(bars[1].v, 5);
+  assert.deepEqual(bars[0], { ts: Date.UTC(2026, 11, 16, 3, 45), o: 10, h: 14, l: 9, c: 13, v: 1600, oi: 0 });
+  assert.equal(bars[1].v, 300);
 });
 
 test('fetchDailyCandlesByKey: futures daily OI from Kite historical', async () => {

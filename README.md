@@ -67,7 +67,7 @@ Then open **http://localhost:4600** in your browser.
 | `npm start` | Start the live service & dashboard (`node --env-file-if-exists=.env src/index.js`) |
 | `npm run dev` | Same as `npm start` for local development |
 | `npm run dry-run` | Print a single CLI summary of top setups & alerts and exit (`--dry-run`) |
-| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache, OCE data source — 106 tests) |
+| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache, OCE data source — 107 tests) |
 | `npm run backtest:ob` | Backtest order-block retests on Upstox 3-minute history (`--days 90`, `--offline`); a rerun fetches only the days after the cache ends; see [docs/ORDER_BLOCK_BACKTEST.md](docs/ORDER_BLOCK_BACKTEST.md) |
 | `npm run backtest:trend` | Rebuild the week-by-week rule charts on `/edge` (`data/ob-rule-trend.json`); the server also does this after each close |
 | `npm run preview` | Re-capture the README preview from the running dashboard (`docs/demo.gif`, `preview-dark.jpg`, `preview-light.jpg`, `preview-edge.jpg`). Needs the service up, `ffmpeg`, and a Chromium (`CHROME_PATH`, Playwright's cached Chromium, or Google Chrome); about 2 minutes. `--url`, `--out`, `--keep` (keep the raw PNG slides) |
@@ -113,7 +113,7 @@ Uses a locally running **OCE** trading engine API (default `http://127.0.0.1:802
 |---|---|
 | Stock universe (F&O, indices excluded) | OCE `/api/fno-universe`; sectors from OCE's NSE sector cache (`OCE_SECTORS_DIR`) |
 | LTP, volume, best bid/ask (polled every `OCE_POLL_MS`, default 3 s) | OCE `/api/live/ticks` |
-| Intraday candles (1m; 3m/5m built locally) | OCE `/api/candles/{token}` |
+| Intraday candles (1m built from 30s cumulative volume; 3m/5m from 1m) | OCE `/api/candles/{token}?interval=30s` (OCE's own 1m volume drops about half the volume) |
 | VWAP, market depth, book totals, live futures OI | Kite `/quote`, one round per `KITE_QUOTE_MIN_INTERVAL_MS` (default 60 s) |
 | Futures daily OI history, futures contract list | Kite historical candles and instruments CSV |
 
