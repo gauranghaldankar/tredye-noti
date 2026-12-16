@@ -67,7 +67,7 @@ Then open **http://localhost:4600** in your browser.
 | `npm start` | Start the live service & dashboard (`node --env-file-if-exists=.env src/index.js`) |
 | `npm run dev` | Same as `npm start` for local development |
 | `npm run dry-run` | Print a single CLI summary of top setups & alerts and exit (`--dry-run`) |
-| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache, OCE data source — 107 tests) |
+| `npm test` | Run the test suite (`test/*.test.js`: engine, fixes, order-block backtest and rules, live path, OI build-up, feed health, rule trend, preview capture, .env writes, Zerodha MCP, backtest cache, OCE data source, market-relative book imbalance — 111 tests) |
 | `npm run backtest:ob` | Backtest order-block retests on Upstox 3-minute history (`--days 90`, `--offline`); a rerun fetches only the days after the cache ends; see [docs/ORDER_BLOCK_BACKTEST.md](docs/ORDER_BLOCK_BACKTEST.md) |
 | `npm run backtest:trend` | Rebuild the week-by-week rule charts on `/edge` (`data/ob-rule-trend.json`); the server also does this after each close |
 | `npm run preview` | Re-capture the README preview from the running dashboard (`docs/demo.gif`, `preview-dark.jpg`, `preview-light.jpg`, `preview-edge.jpg`). Needs the service up, `ffmpeg`, and a Chromium (`CHROME_PATH`, Playwright's cached Chromium, or Google Chrome); about 2 minutes. `--url`, `--out`, `--keep` (keep the raw PNG slides) |

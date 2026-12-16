@@ -37,7 +37,8 @@ This document explains **what each indicator means**, **why traders care**, **ho
     ```text
     imb = ((tbq - tsq) / (tbq + tsq)) * 100
     ```
-- **Why traders care:** Shows whether resting liquidity on the book supports continuation in the flow direction (`imb > 0` for bulls, `imb < 0` for bears).
+- **Why traders care:** Shows whether resting liquidity on the book supports continuation in the flow direction.
+- **Judged against the market, not zero:** NSE total buy/sell quantities lean to the sell side for most stocks whatever the price does (on 2026-12-16, 77% of rising and 78% of falling F&O stocks had `imb < -2%`; median −13%), so the raw sign voted bearish for ~80% of the universe. The check therefore uses `imbRel = imb − median(imb across the universe this poll)` when at least 20 stocks report an imbalance (`universeImbBaseline` in `src/engine/flow.js`); with fewer, the baseline is 0 (the plain sign). `imb` is still reported raw; `imbRel` is reported beside it. `scoreAndRankUniverse(…, { imbRelative: false })` restores the raw sign.
 
 ### Order Blocks (OB)
 - **What it is:** Institutional supply/demand origin zones detected from intraday candles (`src/engine/orderblocks.js`):
@@ -62,7 +63,7 @@ Every stock is evaluated on up to 5 directional checks (`evaluateConfluence`):
 | 2 | **POC** | `ltp > poc` | `ltp < poc` | within ±0.03% of POC |
 | 3 | **Buy%** (trade-side) | `buy_pct > 50` | `buy_pct < 50` | 49–51 |
 | 4 | **CVD** | `cvd > 0` | `cvd < 0` | `|cvd|` ≤ 0.1% of session volume (exactly 0 if volume unknown) |
-| 5 | **Book Imbalance** *(or Net Flow fallback)* | `imb > 0` | `imb < 0` | within ±2% |
+| 5 | **Book Imbalance** *(or Net Flow fallback)* | `imbRel > 0` | `imbRel < 0` | within ±2% of the market median |
 
 - A check inside its neutral band counts for **neither** side (it still counts in `n`, so it lowers `agree / n`).
 - A check whose input is missing is **dropped** (previously it silently counted as bearish).
@@ -134,7 +135,8 @@ strengthScore = confluencePts + buyDominancePts + cvdPts + depthPts + vwapPts
 4. **Order-Book Depth Imbalance (`0–10` pts):**
    Normalize `imb` to `-100..100` (`normImb = |imb| <= 1 ? imb * 100 : imb`):
    ```text
-   depthPts = (imb !== null ? clamp((normImb * dir) / max(10, P90(|normImb|)), 0, 1) : 0.5) * 10
+   imbRel   = normImb - universe median normImb      # 0 baseline with < 20 stocks reporting
+   depthPts = (imb !== null ? clamp((imbRel * dir) / max(10, P90(|imbRel|)), 0, 1) : 0.5) * 10
    ```
 5. **VWAP Impulse (`0–15` pts):**
    ```text

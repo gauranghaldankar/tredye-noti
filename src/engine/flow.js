@@ -9,7 +9,8 @@
  *   2. ltp > poc
  *   3. buy_pct > 50
  *   4. cvd > 0
- *   5. depth imbalance > 0 (when imb or depth.tbq + depth.tsq > 0 is present)
+ *   5. depth imbalance > 0 (when imb or depth.tbq + depth.tsq > 0 is present) — measured against
+ *      the universe median imbalance when enough stocks report one (see universeImbBaseline)
  *
  * Each check is BULL, BEAR or NEUTRAL (inside NEUTRAL_BANDS); missing inputs are dropped.
  * score = bullCount - bearCount
@@ -74,12 +75,36 @@ function normalizeImbPct(imb) {
   return Math.abs(imb) <= 1 ? imb * 100 : imb;
 }
 
+/**
+ * Median book imbalance (%) across the universe, or 0 when fewer than `minStocks` report one.
+ *
+ * Why: NSE total buy/sell quantities (tbq/tsq) lean to the sell side for most stocks whatever
+ * the price does (measured 2026-12-16 across 218 F&O stocks: imb < -2% for 77% of rising and
+ * 78% of falling stocks, median -13%). The raw sign therefore voted BEAR for ~80% of the
+ * universe and carried no direction. Judged against this baseline, a stock votes BULL only
+ * when its book is more buy-heavy than the market's usual lean. Median, not mean, so a few
+ * extreme books do not move it; a small universe keeps the plain sign (baseline 0).
+ */
+function universeImbBaseline(stocks = [], minStocks = 20) {
+  const vals = stocks
+    .map(s => normalizeImbPct(getDepthImbalance(s)))
+    .filter(isNum)
+    .sort((a, b) => a - b);
+  if (vals.length < minStocks) return 0;
+  const mid = Math.floor(vals.length / 2);
+  return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+}
+
 function makeCheck(key, label, dir) {
   const state = dir > 0 ? 'BULL' : dir < 0 ? 'BEAR' : 'NEUTRAL';
   return { key, label, state, dir, bull: dir > 0, bear: dir < 0 };
 }
 
-function evaluateConfluence(stock, bands = NEUTRAL_BANDS) {
+/**
+ * options.imbBaseline: universe median imbalance (%) to judge the book check against
+ * (universeImbBaseline); 0 / absent = the plain sign.
+ */
+function evaluateConfluence(stock, bands = NEUTRAL_BANDS, { imbBaseline = 0 } = {}) {
   const b = { ...NEUTRAL_BANDS, ...(bands || {}) };
   const checks = [];
   const ltp = Number(stock.ltp);
@@ -100,9 +125,11 @@ function evaluateConfluence(stock, bands = NEUTRAL_BANDS) {
   if (cvdDir !== null) checks.push(makeCheck('cvd', 'CVD > 0', cvdDir));
 
   const imb = getDepthImbalance(stock);
-  const imbDir = classifySigned(normalizeImbPct(imb), b.imbPct);
+  const imbPct = normalizeImbPct(imb);
+  const imbRel = isNum(imbPct) ? imbPct - (imbBaseline || 0) : null;
+  const imbDir = classifySigned(imbRel, b.imbPct);
   if (imbDir !== null) {
-    checks.push(makeCheck('imb', 'Book Imb > 0', imbDir));
+    checks.push(makeCheck('imb', imbBaseline ? 'Book Imb > market' : 'Book Imb > 0', imbDir));
   } else if (stock.flowScore !== undefined || stock.chg_pct !== undefined) {
     const netFlow = Number(stock.flowScore !== undefined ? stock.flowScore : stock.chg_pct);
     const flowDir = classifySigned(netFlow, 0);
@@ -126,6 +153,7 @@ function evaluateConfluence(stock, bands = NEUTRAL_BANDS) {
     score,
     side,
     imb,
+    imbRel,
     checks,
     rupeeFlowCr: estimateRupeeFlowCr(stock),
   };
@@ -206,13 +234,16 @@ function scoreAndRankUniverse(stocks = [], options = {}) {
   const volPctBySymbol = options.volPctBySymbol || {};
   const bands = options.neutralBands || NEUTRAL_BANDS;
 
+  // Book imbalance is judged against the universe median (see universeImbBaseline)
+  const imbBaseline = options.imbRelative === false ? 0 : universeImbBaseline(stocks);
+
   // Evaluate confluence once per stock
-  const confBySymbol = new Map(stocks.map(s => [s.symbol, evaluateConfluence(s, bands)]));
+  const confBySymbol = new Map(stocks.map(s => [s.symbol, evaluateConfluence(s, bands, { imbBaseline })]));
 
   // Universe distributions for relative (percentile) scaling
   const p90FlowCr = p90Abs(stocks.map(estimateRupeeFlowCr), 1e-9);
   const p90BuyEdge = p90Abs(stocks.map(s => (isNum(s.buy_pct) ? s.buy_pct - 50 : null)), SCALE_FLOORS.buyEdge);
-  const p90Imb = p90Abs([...confBySymbol.values()].map(c => normalizeImbPct(c.imb)), SCALE_FLOORS.imbPct);
+  const p90Imb = p90Abs([...confBySymbol.values()].map(c => c.imbRel), SCALE_FLOORS.imbPct);
 
   const vwapDistPct = s => (isNum(s.vwap) && s.vwap > 0 && isNum(s.ltp) ? ((s.ltp - s.vwap) / s.vwap) * 100 : null);
   const vwapAtrUnits = s => {
@@ -233,7 +264,7 @@ function scoreAndRankUniverse(stocks = [], options = {}) {
     .map(s => s.symbol);
 
   const items = stocks.map(s => {
-    const conf = confBySymbol.get(s.symbol) || evaluateConfluence(s, bands);
+    const conf = confBySymbol.get(s.symbol) || evaluateConfluence(s, bands, { imbBaseline });
     const dir = conf.side === 'BULL' ? 1 : conf.side === 'BEAR' ? -1 : 0;
 
     // 1. Confluence component (0–40)
@@ -247,10 +278,9 @@ function scoreAndRankUniverse(stocks = [], options = {}) {
     const signedFlowCr = conf.rupeeFlowCr * dir;
     const cvdPts = clamp01(signedFlowCr / p90FlowCr) * 15;
 
-    // 4. Depth imbalance component (0–10)
-    const normImb = normalizeImbPct(conf.imb);
-    const imbRatio = normImb !== null
-      ? clamp01((normImb * dir) / p90Imb)
+    // 4. Depth imbalance component (0–10), relative to the universe baseline like the check
+    const imbRatio = conf.imbRel !== null
+      ? clamp01((conf.imbRel * dir) / p90Imb)
       : 0.5; // neutral when market closed / depth unavailable
     const depthPts = imbRatio * 10;
 
@@ -299,6 +329,7 @@ function scoreAndRankUniverse(stocks = [], options = {}) {
           strengthScore: it.strengthScore,
           rupeeFlowCr: it.rupeeFlowCr,
           imb: it.imb,
+          imbRel: it.imbRel,
           checks: it.checks,
           rank,
           chgRank: it.chgRank,
@@ -321,6 +352,7 @@ function scoreAndRankUniverse(stocks = [], options = {}) {
         strengthScore: it.strengthScore,
         rupeeFlowCr: it.rupeeFlowCr,
         imb: it.imb,
+        imbRel: it.imbRel,
         checks: it.checks,
         rank: null,
         chgRank: it.chgRank,
@@ -405,6 +437,7 @@ module.exports = {
   trailingRangePct,
   estimateRupeeFlowCr,
   getDepthImbalance,
+  universeImbBaseline,
   evaluateConfluence,
   scoreAndRankUniverse,
 };
