@@ -9,6 +9,7 @@ const { getMarketStatus } = require('../market/hours');
 const { TredyeClient } = require('../tredye/client');
 const { UpstoxClient, normalizeBearerToken, decodeJwtClaims } = require('../upstox/client');
 const { ZerodhaMcpClient } = require('../zerodha/mcp-client');
+const { OceClient } = require('../oce/client');
 const { scoreAndRankUniverse, trailingRangePct } = require('../engine/flow');
 const { locateActionableOB } = require('../engine/orderblocks');
 const { compactIntradayPath } = require('../engine/intraday-path');
@@ -63,6 +64,11 @@ class TredyeFlowService {
             }
           : undefined)
     );
+    // OCE (local trading engine API) for universe, ticks and candles; Kite REST fills VWAP/depth/futures OI
+    this.oce = new OceClient(
+      options.oce ||
+        (options.dbPath ? { instrumentsFile: path.join(dataBaseDir, 'oce-instruments-map.json') } : undefined)
+    );
     const envProvider = String(process.env.MARKET_DATA_PROVIDER || '').trim().toLowerCase();
     const requestedProvider = String(
       options.marketProvider || envProvider || savedCfg?.marketProvider || ''
@@ -77,6 +83,8 @@ class TredyeFlowService {
       requestedProvider === 'zerodha'
     ) {
       this.marketProvider = 'zerodha_mcp';
+    } else if (requestedProvider === 'oce') {
+      this.marketProvider = 'oce';
     } else if (requestedProvider === 'upstox') {
       this.marketProvider = 'upstox';
     } else if (!this.upstox.isConnected() && this.zerodhaMcp.isConnected()) {
@@ -159,10 +167,14 @@ class TredyeFlowService {
   }
 
   getBrokerClient() {
+    if (this.marketProvider === 'oce') return this.oce;
     return this.marketProvider === 'zerodha_mcp' ? this.zerodhaMcp : this.upstox;
   }
 
   _brokerSourceTags() {
+    if (this.marketProvider === 'oce') {
+      return { live: 'OCE_LIVE', fut: 'OCE_FUT', aggr: 'OCE_AGGRESSOR', tape: 'OCE_TAPE' };
+    }
     if (this.marketProvider === 'zerodha_mcp') {
       return {
         live: 'ZERODHA_MCP_LIVE',
@@ -180,7 +192,7 @@ class TredyeFlowService {
   }
 
   isLiveSourceMode(mode = this.state.sourceMode) {
-    return mode === 'LIVE' || mode === 'UPSTOX_LIVE' || mode === 'ZERODHA_MCP_LIVE';
+    return mode === 'LIVE' || mode === 'UPSTOX_LIVE' || mode === 'ZERODHA_MCP_LIVE' || mode === 'OCE_LIVE';
   }
 
   /**
@@ -222,7 +234,7 @@ class TredyeFlowService {
             break;
           }
         }
-        await new Promise(r => setTimeout(r, broker.provider === 'zerodha_mcp' ? 350 : 250));
+        await new Promise(r => setTimeout(r, broker.provider === 'zerodha_mcp' || broker.provider === 'oce' ? 350 : 250));
       }
     } finally {
       this.seedingFutOi = false;
@@ -257,7 +269,7 @@ class TredyeFlowService {
         s.fut_oi_kind = v.src;
         s.oi_src = tags.fut;
         n++;
-      } else if (s.oi_src === 'UPSTOX_FUT' || s.oi_src === 'ZERODHA_MCP_FUT' || !tredyeCurrent) {
+      } else if (s.oi_src === 'UPSTOX_FUT' || s.oi_src === 'ZERODHA_MCP_FUT' || s.oi_src === 'OCE_FUT' || !tredyeCurrent) {
         // never mix: a stock that lost its live answer, or a stale Tredye value, shows no OI
         s.doi = null;
         s.buildup = null;
@@ -326,7 +338,9 @@ class TredyeFlowService {
           }
           // anything else: leave this stock unseeded; a later run retries it
         }
-        await new Promise(r => setTimeout(r, broker.provider === 'zerodha_mcp' ? 350 : 250));
+        // OCE is a local API with no rate limit for loopback callers
+        const gapMs = broker.provider === 'zerodha_mcp' ? 350 : broker.provider === 'oce' ? 50 : 250;
+        await new Promise(r => setTimeout(r, gapMs));
       }
     } finally {
       this.seedingLivePaths = false;
@@ -408,6 +422,7 @@ class TredyeFlowService {
       broker: this.getBrokerClient().getStatus(),
       upstox: this.upstox.getStatus(),
       zerodhaMcp: this.zerodhaMcp.getStatus(),
+      oce: this.oce.getStatus(),
       lastError: this.state.lastError,
       lastPollAt: this.state.lastPollAt,
       nextPollAt: this.state.nextPollAt,
@@ -702,6 +717,23 @@ class TredyeFlowService {
     };
   }
 
+  /**
+   * The OCE F&O universe in the shape of a Tredye orderflow payload. Existing stock objects are
+   * reused so prices, aggressor buy % and tape flow carry over between polls. `asof: 0` marks it
+   * as not a Tredye snapshot, so POC / CVD / buy % come from the live tape (applyTapeFlow) and
+   * OI from futures (applyLiveOi), never from stale Tredye values.
+   */
+  async oceUniverseOrderflow() {
+    const universe = await this.oce.fetchUniverse();
+    if (!universe.length) throw new Error('OCE returned an empty F&O universe');
+    return {
+      open: Boolean(getMarketStatus().open),
+      asof: 0,
+      sources: ['OCE'],
+      stocks: universe.map(u => this.state.stocksBySymbol.get(u.symbol) || { ...u }),
+    };
+  }
+
   async runPollCycle({ forceDemo = false, manual = false } = {}) {
     if (this.isPolling) return { skipped: true };
     this.isPolling = true;
@@ -709,9 +741,27 @@ class TredyeFlowService {
     try {
       let orderflowData = null;
       let shardResolver = null;
-      const useDemo = forceDemo || this.demoMode || !this.client.hasCredentials();
+      // With OCE as the provider, Tredye is optional: no Tredye login (or a Tredye failure) means
+      // the universe comes from OCE instead of the demo dataset.
+      const useOce = this.marketProvider === 'oce' && !forceDemo && !this.demoMode;
+      const useDemo = forceDemo || this.demoMode || (!this.client.hasCredentials() && !useOce);
+      const loadOceUniverse = async () => {
+        orderflowData = await this.oceUniverseOrderflow();
+        shardResolver = async () => null;
+        this.state.sourceMode = 'OCE_LIVE';
+        this.state.authStatus = this.client.hasCredentials() ? this.state.authStatus : 'OCE_NO_TREDYE';
+      };
 
-      if (!useDemo) {
+      if (useOce && !this.client.hasCredentials()) {
+        try {
+          await loadOceUniverse();
+          this.state.lastError = null;
+        } catch (err) {
+          this.state.lastError = err.message;
+          this.broadcast('state', this.getPublicState());
+          return { ok: false, error: err.message };
+        }
+      } else if (!useDemo) {
         try {
           orderflowData = await this.client.fetchOrderFlow();
           this.state.sourceMode = 'LIVE';
@@ -721,7 +771,18 @@ class TredyeFlowService {
         } catch (err) {
           this.state.lastError = err.message;
           this.state.authStatus = err.status === 401 ? 'AUTH_ERROR' : 'NETWORK_ERROR';
-          if (this.state.stocksBySymbol.size === 0) {
+          if (useOce) {
+            try {
+              await loadOceUniverse();
+              // running fine on OCE: keep Tredye's failure visible but not as the service's error
+              this.state.tredyeError = err.message;
+              this.state.lastError = null;
+            } catch (oceErr) {
+              this.state.lastError = `${err.message}; ${oceErr.message}`;
+              this.broadcast('state', this.getPublicState());
+              return { ok: false, error: this.state.lastError };
+            }
+          } else if (this.state.stocksBySymbol.size === 0) {
             const sample = createSampleDataset();
             orderflowData = sample.orderflow;
             shardResolver = async sh => sample.shards[sh];
@@ -751,7 +812,8 @@ class TredyeFlowService {
       const stocks = orderflowData?.stocks || [];
       this.state.orderflowMeta = {
         open: Boolean(orderflowData?.open),
-        asof: orderflowData?.asof || Math.floor(Date.now() / 1000),
+        // `??` so OCE's asof of 0 ("no Tredye snapshot") survives: tape flow and live OI key off it
+        asof: orderflowData?.asof ?? Math.floor(Date.now() / 1000),
         sources: orderflowData?.sources || [],
         totalStocks: stocks.length,
       };
@@ -1064,7 +1126,7 @@ class TredyeFlowService {
   updateAlertOutcomes(nowMs = Date.now()) {
     const open = this.store.listTrackingOutcomes();
     if (!open.length) return 0;
-    const isLiveData = this.state.sourceMode === 'LIVE' || this.state.sourceMode === 'UPSTOX_LIVE';
+    const isLiveData = this.isLiveSourceMode();
     const pollMs = Math.max(15, Number(this.config.pollIntervalSec || 60)) * 1000;
     let changed = 0;
     for (const row of open) {
@@ -1352,10 +1414,13 @@ class TredyeFlowService {
     const norm =
       provider === 'zerodha_mcp' || provider === 'zerodha-mcp' || provider === 'zerodha'
         ? 'zerodha_mcp'
+        : provider === 'oce'
+        ? 'oce'
         : 'upstox';
     if (this.marketProvider !== norm) {
       this.upstox.stopWebSocket();
       this.zerodhaMcp.stopWebSocket();
+      this.oce.stopWebSocket();
       this.marketProvider = norm;
       this._saveEnv({ MARKET_DATA_PROVIDER: norm });
       this.updateConfig({ marketProvider: norm });

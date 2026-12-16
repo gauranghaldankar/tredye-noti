@@ -13,7 +13,7 @@
     "next:dev": "next dev -p 3000",
     "demo": "node src/index.js --demo",
     "dry-run": "node --env-file-if-exists=.env src/index.js --dry-run",
-    "test": "node --test test/engine.test.js test/fixes.test.js test/ob-backtest.test.js test/orderblock-rules.test.js test/live-path.test.js test/oi-buildup.test.js test/feed-health.test.js test/rule-trend.test.js test/capture-preview.test.js test/env.test.js test/zerodha-mcp.test.js test/backtest-cache.test.js",
+    "test": "node --test test/engine.test.js test/fixes.test.js test/ob-backtest.test.js test/orderblock-rules.test.js test/live-path.test.js test/oi-buildup.test.js test/feed-health.test.js test/rule-trend.test.js test/capture-preview.test.js test/env.test.js test/zerodha-mcp.test.js test/backtest-cache.test.js test/oce-client.test.js",
     "backtest:ob": "node --env-file-if-exists=.env scripts/backtest-ob.js",
     "backtest:trend": "node --env-file-if-exists=.env scripts/backtest-ob.js --days 90 --trend --quiet",
     "preview": "node --env-file-if-exists=.env scripts/capture-preview.js"
