@@ -1222,7 +1222,8 @@ class TredyeFlowService {
 
   /**
    * When the Tredye feed is not from the current session, the flow inputs only it supplies — POC,
-   * CVD, and buy % until the live buy/sell classifier is reliable — belong to a stale day. Replace
+   * CVD, traded volume (tv), and buy % until the live buy/sell classifier is reliable — belong to
+   * a stale day. Replace
    * them from each stock's own live 1-minute tape (src/engine/tape-flow.js), so the 5 checks, the
    * strength score and the Setup / Strongest Flow sorts rank on today's data. Cached per stock until
    * its tape changes. Returns how many stocks were refreshed.
@@ -1252,6 +1253,9 @@ class TredyeFlowService {
       if (!(s.vwap > 0) && v.vwap > 0) s.vwap = v.vwap;
       s.cvd = v.cvd;
       if (!(Number(s.volume) >= v.volume)) s.volume = v.volume;
+      // tv = day traded volume in shares (Tredye's unit). Only Tredye supplies it, and a stale
+      // feed's tv is a past day's, so take today's; the sector avgChgPct is weighted by it.
+      s.tv = s.volume;
       if (s.buy_pct_src !== tags.aggr && v.buyPct !== null) {
         s.buy_pct = v.buyPct;
         s.buy_pct_src = tags.tape;

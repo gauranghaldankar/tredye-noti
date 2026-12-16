@@ -438,3 +438,27 @@ test('fix5: service creates outcomes only for live data and exposes /api/edge-re
     svc.store.close();
   }
 });
+
+test('tape mode fills tv (day traded volume, shares) so sector avgChgPct is not 0', () => {
+  // Only the Tredye feed supplies tv. Without it (OCE / Upstox / Zerodha tape mode) every
+  // sector's volume-weighted avgChgPct came out 0. A stale Tredye tv is a past day's, so it is
+  // replaced too, like POC / CVD.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tredye-tv-'));
+  const svc = new TredyeFlowService({ demo: true, dryRun: true, dbPath: path.join(tmp, 't.db') });
+  try {
+    svc.state.orderflowMeta = { asof: 0 };            // no same-day Tredye snapshot → tape mode
+    const t0 = Math.floor(Date.now() / 1000) - 600;
+    const bars = Array.from({ length: 6 }, (_, i) => [t0 + i * 60, 100, 101, 99, 100.5, 1000]);
+    svc.livePaths.candles = () => bars;
+    const a = { symbol: 'AAA', sector: 'Banking', ltp: 100.5, chg_pct: 2, volume: 9000 };
+    const b = { symbol: 'BBB', sector: 'Banking', ltp: 100.5, chg_pct: -1, tv: 777 };
+    svc.applyTapeFlow([a, b]);
+    assert.equal(a.tv, 9000);                          // cumulative day volume beats the bar sum
+    assert.equal(b.tv, 6000);                          // stale tv replaced by today's tape volume
+    const { sectors } = scoreAndRankUniverse([a, b]);
+    const bank = sectors.find(s => s.sector === 'Banking');
+    assert.equal(bank.avgChgPct, Math.round(((2 * 9000 - 1 * 6000) / 15000) * 100) / 100);  // 0.8
+  } finally {
+    svc.store.close();
+  }
+});
