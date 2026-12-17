@@ -1253,9 +1253,10 @@ class TredyeFlowService {
       if (!(s.vwap > 0) && v.vwap > 0) s.vwap = v.vwap;
       s.cvd = v.cvd;
       if (!(Number(s.volume) >= v.volume)) s.volume = v.volume;
-      // tv = day traded volume in shares (Tredye's unit). Only Tredye supplies it, and a stale
-      // feed's tv is a past day's, so take today's; the sector avgChgPct is weighted by it.
-      s.tv = s.volume;
+      // tv = day traded value in ₹ crore (Tredye's unit: its sample feeds give 360ONE tv 94.2 at
+      // ₹1,038). Only Tredye supplies it, and a stale feed's tv is a past day's, so take today's
+      // volume × VWAP; the sector avgChgPct is weighted by it.
+      s.tv = (s.volume * s.vwap) / 1e7;
       if (s.buy_pct_src !== tags.aggr && v.buyPct !== null) {
         s.buy_pct = v.buyPct;
         s.buy_pct_src = tags.tape;

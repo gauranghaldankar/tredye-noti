@@ -439,25 +439,27 @@ test('fix5: service creates outcomes only for live data and exposes /api/edge-re
   }
 });
 
-test('tape mode fills tv (day traded volume, shares) so sector avgChgPct is not 0', () => {
-  // Only the Tredye feed supplies tv. Without it (OCE / Upstox / Zerodha tape mode) every
-  // sector's volume-weighted avgChgPct came out 0. A stale Tredye tv is a past day's, so it is
-  // replaced too, like POC / CVD.
+test('tape mode fills tv (traded value, ₹ crore) so sector avgChgPct is not 0', () => {
+  // Only the Tredye feed supplies tv, as traded value in ₹ crore (tredye.com sample feeds:
+  // 360ONE tv 94.2 at ₹1,038). Without it (OCE / Upstox / Zerodha tape mode) every sector's
+  // value-weighted avgChgPct came out 0. A stale Tredye tv is a past day's, so it is replaced
+  // too, like POC / CVD.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tredye-tv-'));
   const svc = new TredyeFlowService({ demo: true, dryRun: true, dbPath: path.join(tmp, 't.db') });
   try {
     svc.state.orderflowMeta = { asof: 0 };            // no same-day Tredye snapshot → tape mode
     const t0 = Math.floor(Date.now() / 1000) - 600;
     const bars = Array.from({ length: 6 }, (_, i) => [t0 + i * 60, 100, 101, 99, 100.5, 1000]);
-    svc.livePaths.candles = () => bars;
+    svc.livePaths.candles = () => bars;               // tape VWAP = 100.17, volume 6,000
     const a = { symbol: 'AAA', sector: 'Banking', ltp: 100.5, chg_pct: 2, volume: 9000 };
-    const b = { symbol: 'BBB', sector: 'Banking', ltp: 100.5, chg_pct: -1, tv: 777 };
+    const b = { symbol: 'BBB', sector: 'Banking', ltp: 200, chg_pct: -1, vwap: 200, tv: 777 };
     svc.applyTapeFlow([a, b]);
-    assert.equal(a.tv, 9000);                          // cumulative day volume beats the bar sum
-    assert.equal(b.tv, 6000);                          // stale tv replaced by today's tape volume
+    assert.equal(a.tv, (9000 * 100.17) / 1e7);         // day volume × tape VWAP, in ₹ crore
+    assert.equal(b.tv, (6000 * 200) / 1e7);            // stale tv replaced; broker VWAP kept
     const { sectors } = scoreAndRankUniverse([a, b]);
     const bank = sectors.find(s => s.sector === 'Banking');
-    assert.equal(bank.avgChgPct, Math.round(((2 * 9000 - 1 * 6000) / 15000) * 100) / 100);  // 0.8
+    assert.equal(bank.avgChgPct, Math.round(((2 * a.tv - 1 * b.tv) / (a.tv + b.tv)) * 100) / 100);
+    assert.equal(bank.avgChgPct, 0.29);
   } finally {
     svc.store.close();
   }
